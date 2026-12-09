@@ -1,0 +1,47 @@
+name: "Setup Speculos Image and Coin Apps"
+description: "Uploading allure report to Allure Server"
+inputs:
+  coinapps_path:
+    required: true
+    description: "Path to the coin apps folder"
+  speculos_tag:
+    required: false
+    description: "Speculos docker image tag"
+  bot_id:
+    description: "GitHub Bot ID"
+  bot_key:
+    description: "GitHub Bot private key"
+outputs:
+  token:
+    description: "GitHub Bot Token"
+    value: ${{ steps.generate-token.outputs.token }}
+
+runs:
+  using: composite
+
+  steps:
+    - name: generate token
+      id: generate-token
+      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      with:
+        client-id: ${{ inputs.bot_id }}
+        private-key: ${{ inputs.bot_key }}
+        repositories: |
+          coin-apps
+          ledger-live
+        permission-contents: read
+
+    - name: Retrieving coin apps
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: master
+        repository: LedgerHQ/coin-apps
+        token: ${{ steps.generate-token.outputs.token }}
+        path: ${{ inputs.coinapps_path }}
+
+    - name: Pull docker image
+      if: ${{ inputs.speculos_tag }}
+      run: docker pull ${INPUTS_SPECULOS_TAG}
+      shell: bash
+      env:
+        INPUTS_SPECULOS_TAG: ${{ inputs.speculos_tag }}

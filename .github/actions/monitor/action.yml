@@ -1,0 +1,60 @@
+name: "Monitoring"
+description: "Run the monitoring framework"
+inputs:
+  DD_API_KEY:
+    description: "Datadog API key"
+    required: false
+  DD_APP_KEY:
+    description: "Datadog application key"
+    required: false
+  DD_DOMAIN:
+    description: "Datadog domain"
+    required: false
+  SUBMIT_LOGS:
+    description: "Whether logs should be submitted to Datadog"
+    required: false
+  MONITOR_FILTER_ACCOUNT_TYPES:
+    description: "Account types to filter on"
+    required: false
+    default: "pristine,average,big"
+  MONITOR_FILTER_CURRENCIES:
+    description: "Currencies to filter on"
+    required: false
+    default: all
+  MONITOR_FILTER_ISOLATED:
+    description: "Run each currency/account combination in isolated processes"
+    required: false
+    default: false
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install dependencies
+      run: pnpm i --filter="coin-modules-monitoring..." --silent
+      shell: bash
+    - name: Build dependencies
+      run: pnpm exec nx run @ledgerhq/live-common:build
+      shell: bash
+    - name: Build coin-modules-monitoring
+      run: pnpm coin:modules:monitoring build
+      shell: bash
+    - name: run monitoring
+      env:
+        DD_API_KEY: ${{ inputs.DD_API_KEY }}
+        DD_APP_KEY: ${{ inputs.DD_APP_KEY }}
+        DD_DOMAIN: ${{ inputs.DD_DOMAIN }}
+        SUBMIT_LOGS: ${{ inputs.SUBMIT_LOGS }}
+        INPUTS_MONITOR_FILTER_ISOLATED: ${{ inputs.MONITOR_FILTER_ISOLATED }}
+        INPUTS_MONITOR_FILTER_CURRENCIES: ${{ inputs.MONITOR_FILTER_CURRENCIES }}
+        INPUTS_MONITOR_FILTER_ACCOUNT_TYPES: ${{ inputs.MONITOR_FILTER_ACCOUNT_TYPES }}
+      run: |
+        ISOLATED_FLAG=""
+        if [ "${INPUTS_MONITOR_FILTER_ISOLATED}" = "true" ]; then
+          ISOLATED_FLAG="--isolated"
+        fi
+
+        pnpm coin:modules:monitoring start monitor \
+        --currencies "${INPUTS_MONITOR_FILTER_CURRENCIES}"  \
+        --account-types "${INPUTS_MONITOR_FILTER_ACCOUNT_TYPES}" \
+        $ISOLATED_FLAG
+      shell: bash

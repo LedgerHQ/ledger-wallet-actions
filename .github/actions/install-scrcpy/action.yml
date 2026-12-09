@@ -1,0 +1,9 @@
+name: "Install scrcpy"
+description: "Install scrcpy and its server from the official GitHub release"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install scrcpy
+      shell: bash
+      run: ${{ github.action_path }}/install-scrcpy.sh

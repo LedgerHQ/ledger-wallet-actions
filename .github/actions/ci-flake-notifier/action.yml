@@ -1,0 +1,87 @@
+name: "CI Flake Notifier & Debugger"
+description: "Alert CI team to flake and optionally preserve machine state"
+inputs:
+  halt_runner:
+    description: true if you want the runner to be paused, preserving state for investigation
+    type: boolean
+    required: false
+    default: false
+  live_bot_token:
+    type: string
+    required: true
+  custom_message:
+    type: string
+    required: false
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      name: prepare status
+      id: status
+      env:
+        CUSTOM_MESSAGE: ${{ inputs.custom_message }}
+        HALT_RUNNER: ${{ inputs.halt_runner }}
+      with:
+        script: |
+          const fs = require("fs");
+          const path = require("path");
+
+          const customMessage = process.env.CUSTOM_MESSAGE;
+          const haltRunner = process.env.HALT_RUNNER;
+          let header = "*Ledger Live CI: Test flake*";
+          let description = `Flake detected but interactive debugging was not enabled Workflow: ${context.workflow}`;
+
+          if (customMessage){
+            description = `${customMessage} Workflow: ${context.workflow}`
+          }else if (haltRunner == "true"){
+            header = ":fire: *Ledger Live CI: Test flake in progress* :fire:";
+            description = `Known flake detected. Runner held for interactive debugging session. Workflow: ${context.workflow}`;
+          }
+
+          const notification = [
+            {
+              "type": "section",
+              "text": {
+                "type": "mrkdwn",
+                "text": header
+              }
+            },
+            {
+              "type": "section",
+              "text": {
+                "type": "mrkdwn",
+                "text": description
+              },
+              "accessory": {
+                "type": "button",
+                "text": {
+                  "type": "plain_text",
+                  "text": "Go to Run",
+                  "emoji": true
+                },
+                "value": "click_me",
+                "url": "https://github.com/LedgerHQ/ledger-live/actions/runs/${{ github.run_id }}",
+                "action_id": "go-to-run"
+              }
+            }];
+
+          const output = {
+              channel: "C08JQKWS9KK",
+              text: "[Alert] Test flake in progress",
+              blocks: notification
+          };
+
+          fs.writeFileSync("slack_notification.json", JSON.stringify(output), "utf-8");
+
+    - name: post to a Slack channel
+      id: slack
+      uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+      with:
+        method: chat.postMessage
+        token: ${{ inputs.live_bot_token }}
+        payload-file-path: ${{ github.workspace }}/slack_notification.json
+    - name: "Sleep"
+      if: ${{ inputs.halt_runner == 'true' }}
+      run: sleep 3h
+      shell: bash

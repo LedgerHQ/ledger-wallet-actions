@@ -1,0 +1,180 @@
+name: "Setup Caches"
+description: "Setup caches for faster running time"
+inputs:
+  use-mise:
+    description: "install Node, pnpm, and other tools from mise.toml via mise-action"
+    default: "false"
+    required: false
+  gh-token:
+    description: "use the GITHUB_TOKEN to download binaries and avoid GitHub limits"
+    required: false
+  skip-pnpm-cache:
+    description: "true to skip pnpm caching, true by default"
+    required: false
+    default: "true"
+  skip-pod-cache:
+    description: "false to get cache, true by default"
+    required: false
+    default: "true"
+  skip-nx-cache:
+    description: "Skip Nx local and remote task cache for the remainder of the job"
+    required: false
+    default: "false"
+  accountId:
+    description: "aws cache account id"
+    required: false
+  roleName:
+    description: "aws cache role name"
+    required: false
+  region:
+    description: "aws cache region"
+    required: false
+    default: "eu-west-1"
+  cache-develop-role-arn:
+    description: "Full IAM OIDC role ARN for refs/heads/develop (optional; use with cache-branch-role-arn instead of accountId/roleName)"
+    required: false
+    default: ""
+  cache-branch-role-arn:
+    description: "Full IAM OIDC role ARN for non-develop refs (optional; use with cache-develop-role-arn)"
+    required: false
+    default: ""
+  nx-key:
+    description: "Nx self-hosted cache activation key (sets NX_KEY in the job environment)"
+    required: false
+    default: ""
+
+outputs:
+  nx-cache-key-prefix:
+    description: "Nx S3 cacheKeyPrefix for this job when AWS cache profile ran (develop or branch)"
+    value: ${{ steps.nx-remote-cache.outputs.nx-cache-key-prefix }}
+
+runs:
+  using: "composite"
+  steps:
+    # zizmor: ignore[github-env]
+    - name: Skip Nx cache for job
+      if: inputs.skip-nx-cache == 'true'
+      shell: bash
+      run: echo "NX_SKIP_NX_CACHE=true" >> "$GITHUB_ENV"
+
+    # Self-hosted and custom GitHub-hosted runner images ship mise and every tool pinned in
+    # mise.toml. Elsewhere mise is missing, so this reports found=false and mise-action runs.
+    - name: Detect preinstalled mise tools
+      id: mise-preinstalled
+      if: inputs.use-mise == 'true' && runner.os != 'Windows'
+      shell: bash
+      env:
+        MISE_EXPERIMENTAL: "1"
+      run: |
+        # Assigning in the condition keeps mise's exit status: a failing `mise ls` (e.g. a mise too
+        # old for mise.toml) must fall back to mise-action, not look like "nothing missing".
+        if command -v mise >/dev/null 2>&1 && missing="$(mise ls --missing --local 2>/dev/null)" && [ -z "$missing" ]; then
+          echo "found=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "found=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Install mise and tools
+      if: inputs.use-mise == 'true' && steps.mise-preinstalled.outputs.found != 'true'
+      uses: jdx/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      with:
+        # pinned: following latest mise once broke plugin installs (TSDINT-1644)
+        version: "2026.10.17"
+        install: true
+        cache: true
+        reshim: true
+        experimental: true
+        github_token: ${{ inputs['gh-token'] }}
+
+    - name: Force reshim
+      if: inputs.use-mise == 'true' && steps.mise-preinstalled.outputs.found != 'true'
+      shell: bash
+      run: |
+        mise reshim
+
+    - name: Install Linux native build dependencies
+      if: runner.os == 'Linux'
+      uses: LedgerHQ/ledger-wallet-actions/.github/actions/apt-install@main
+      with:
+        packages: build-essential pkg-config
+
+    - name: Get pnpm store directory
+      id: get-store-path
+      shell: bash
+      run: |
+        echo "store-path=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
+        # pnpm 10 prints its help for `pnpm cache path` (release branches still on pnpm 10 load this action @develop)
+        if [ "$(pnpm --version | cut -d. -f1)" -ge 11 ]; then
+          echo "cache-path=$(pnpm cache path)" >> $GITHUB_OUTPUT
+        fi
+
+    # pnpm 11 checks every lockfile entry against the registry (supply-chain policies) unless this record matches
+    - name: Cache pnpm lockfile verification
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.get-store-path.outputs.cache-path != ''
+      with:
+        path: ${{ steps.get-store-path.outputs.cache-path }}/lockfile-verified.jsonl
+        key: pnpm-lockfile-verified-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+
+    - name: Resolve Nx remote cache profile and apply S3 prefix
+      id: nx-remote-cache
+      if: ${{ (inputs.cache-develop-role-arn != '' && inputs.cache-branch-role-arn != '') }}
+      uses: LedgerHQ/ledger-wallet-actions/.github/actions/configure-nx-remote-cache-profile@main
+      with:
+        develop-role-arn: ${{ inputs.cache-develop-role-arn }}
+        branch-role-arn: ${{ inputs.cache-branch-role-arn }}
+        legacy-account-id: ${{ inputs.accountId }}
+        legacy-role-name: ${{ inputs.roleName }}
+
+    - name: Fallback nx config
+      if: steps.nx-remote-cache.conclusion != 'success'
+      shell: bash
+      run: cp nx.workspace.json nx.cache-config.json
+
+    - name: Export NX_KEY for Nx self-hosted cache
+      if: inputs.nx-key != ''
+      shell: bash
+      run: echo "NX_KEY=${INPUTS_NX_KEY}" >> "$GITHUB_ENV" # zizmor: ignore[github-env]
+      env:
+        INPUTS_NX_KEY: ${{ inputs.nx-key }}
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6
+      if: steps.nx-remote-cache.conclusion == 'success'
+      id: aws
+      with:
+        role-to-assume: ${{ steps.nx-remote-cache.outputs.role-arn }}
+        aws-region: ${{ inputs.region }}
+
+    - name: Cache pnpm store
+      uses: tespkg/actions-cache@570a8ae32f67c95bcaca3f8cc88702cd318291e9 # v1.10.0
+      if: steps.aws.conclusion == 'success' && inputs.skip-pnpm-cache != 'true'
+      with:
+        path: ${{ steps.get-store-path.outputs.store-path }}
+        key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-pnpm-store-
+        accessKey: ${{ env.AWS_ACCESS_KEY_ID }}
+        secretKey: ${{ env.AWS_SECRET_ACCESS_KEY }}
+        sessionToken: ${{ env.AWS_SESSION_TOKEN}}
+        bucket: ll-gha-s3-cache
+        region: ${{ inputs.region }}
+        use-fallback: false
+
+    - name: Cache LLM pods
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.skip-pod-cache != 'true'
+      with:
+        path: |
+          apps/ledger-live-mobile/ios/Pods
+          ~/Library/Caches/CocoaPods
+          ~/.cocoapods
+        key: ${{ runner.os }}-pods-${{ hashFiles('apps/ledger-live-mobile/ios/Podfile.lock') }}
+
+    - name: Clear LLM pods
+      if: inputs.skip-pod-cache == 'true' && runner.os == 'macOS'
+      shell: bash
+      run: |
+        rm -rf ~/.cocoapods/
+        rm -rf ~/Library/Caches/CocoaPods
+        rm -rf apps/ledger-live-mobile/ios/Pods

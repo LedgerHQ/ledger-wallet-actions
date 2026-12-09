@@ -1,0 +1,42 @@
+name: "Setup E2E tests environment variables"
+description: "Export env variable needed for testing"
+inputs:
+  build_type:
+    description: "Firebase env to target"
+    required: false
+    default: "testing"
+  enable_broadcast:
+    description: "Enable transaction broadcast. Callers own the decision, including which scheduled runs broadcast."
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set DISABLE_TRANSACTION_BROADCAST
+      id: set-broadcast
+      shell: bash
+      run: |
+        if [[ "${INPUTS_ENABLE_BROADCAST}" == "true" ]]; then
+          echo "DISABLE_TRANSACTION_BROADCAST=0" >> $GITHUB_ENV
+        else
+          echo "DISABLE_TRANSACTION_BROADCAST=1" >> $GITHUB_ENV
+        fi
+      env:
+        INPUTS_ENABLE_BROADCAST: ${{ inputs.enable_broadcast }}
+
+    - name: Set environment-specific API and live app variables
+      id: set-envs
+      shell: bash
+      run: |
+        if [[ "${INPUTS_BUILD_TYPE}" == "js" ]]; then
+          echo "SWAP_API_BASE=https://global.api.prd.ledger.com/swap/v5" >> $GITHUB_ENV
+          echo "LEDGER_SYNC_ENVIRONMENT=PROD" >> $GITHUB_ENV
+          # Perps live app: PRD here, tests default to STG.
+          echo "PERPS_LIVE_APP_MANIFEST_ID=perps-live-app" >> $GITHUB_ENV
+        else
+          echo "SWAP_API_BASE=https://global.api.stg.ledger-test.com/swap/v5" >> $GITHUB_ENV
+          echo "LEDGER_SYNC_ENVIRONMENT=STAGING" >> $GITHUB_ENV
+        fi
+      env:
+        INPUTS_BUILD_TYPE: ${{ inputs.build_type }}

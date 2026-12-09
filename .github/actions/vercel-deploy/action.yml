@@ -1,0 +1,82 @@
+name: "Build and Deploy Web Tools"
+description: "Builds and deploys web-tools to Vercel, outputs the deployment URL"
+inputs:
+  vercel-token:
+    description: "Vercel API token"
+    required: true
+  vercel-org-id:
+    description: "Vercel organization/team ID"
+    required: true
+  vercel-project-id:
+    description: "Vercel project ID"
+    required: true
+  working-directory:
+    description: "Working directory"
+    required: true
+  production:
+    description: "When true, use production for pull/build/deploy (--environment=production, vercel build --prod, deploy --prebuilt --prod). When false, use preview throughout."
+    required: false
+    default: "false"
+
+outputs:
+  deployment-url:
+    description: "The Vercel deployment URL"
+    value: ${{ steps.deployment.outputs.deployment-url }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Provide Corepack
+      shell: bash
+      run: |
+        set -euo pipefail
+        if corepack --version > /dev/null 2>&1; then
+          exit 0
+        fi
+        npm install --global --prefix "$RUNNER_TEMP/corepack" corepack@0.36.0
+        mkdir -p "$RUNNER_TEMP/corepack-bin"
+        ln -s "$RUNNER_TEMP/corepack/bin/corepack" "$RUNNER_TEMP/corepack-bin/corepack"
+
+    - name: Build
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Scoped to this step: `corepack enable pnpm` drops a pnpm shim there that would shadow mise's pnpm.
+        export PATH="$RUNNER_TEMP/corepack-bin:$PATH"
+        if [ "${INPUTS_PRODUCTION}" = "true" ]; then
+          npx vercel pull --yes --environment=production --token=$VERCEL_TOKEN
+          npx vercel build --prod --token=$VERCEL_TOKEN
+        else
+          npx vercel pull --yes --environment=preview --token=$VERCEL_TOKEN
+          npx vercel build --token=$VERCEL_TOKEN
+        fi
+      env:
+        VERCEL_TOKEN: ${{ inputs.vercel-token }}
+        VERCEL_ORG_ID: ${{ inputs.vercel-org-id }}
+        VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
+        VERCEL_TELEMETRY_DISABLED: 1
+        INPUTS_PRODUCTION: ${{ inputs.production }}
+      working-directory: ${{ inputs.working-directory }}
+
+    - name: Deploy
+      id: deployment
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "${INPUTS_PRODUCTION}" = "true" ]; then
+          DEPLOYMENT_URL=$(npx vercel deploy --prebuilt --yes --prod --token=$VERCEL_TOKEN)
+        else
+          DEPLOYMENT_URL=$(npx vercel deploy --prebuilt --yes --token=$VERCEL_TOKEN)
+        fi
+        echo "deployment-url=$DEPLOYMENT_URL" >> "$GITHUB_OUTPUT"
+        if [ -z "$DEPLOYMENT_URL" ]; then
+          echo "Error: Vercel deployment failed or returned an empty URL." >&2
+          exit 1
+        fi
+      env:
+        VERCEL_TOKEN: ${{ inputs.vercel-token }}
+        VERCEL_ORG_ID: ${{ inputs.vercel-org-id }}
+        VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
+        VERCEL_TELEMETRY_DISABLED: 1
+        INPUTS_PRODUCTION: ${{ inputs.production }}
+      working-directory: ${{ inputs.working-directory }}
