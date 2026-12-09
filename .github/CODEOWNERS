@@ -1,0 +1,9 @@
+*                                              @ledgerhq/platform
+
+.github/actions/run-coin-tester/               @ledgerhq/coin-integration
+.github/actions/setup-coin-tester-env/         @ledgerhq/coin-integration
+.github/actions/monitor/                       @ledgerhq/coin-integration
+
+.github/actions/merge-e2e-detox-timings/       @ledgerhq/qaa
+.github/actions/e2e-shard-diagnostics/         @ledgerhq/qaa
+.github/actions/check-exclusive-lock/          @ledgerhq/qaa
