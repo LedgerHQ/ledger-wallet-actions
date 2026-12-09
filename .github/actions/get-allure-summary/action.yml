@@ -1,0 +1,50 @@
+name: "Get Allure Summary"
+description: "Generates a test summary from allure report"
+inputs:
+  platform:
+    description: "Platform (android, iOS or linux)"
+    required: true
+  allure-results-path:
+    description: "Path to allure files"
+    required: true
+outputs:
+  status:
+    value: ${{ steps.get-summary.outputs.status }}
+    description: "Test outcome: 'success' or 'failed'"
+  summary_message:
+    value: ${{ steps.get-summary.outputs.summary_message }}
+    description: "Formatted summary line, e.g. '❌ 19 passed, 7 failed, 0 broken, 12 skipped, 38 total'"
+runs:
+  using: composite
+  steps:
+    - name: Get summary
+      id: get-summary
+      run: |
+        cd ${INPUTS_ALLURE_RESULTS_PATH}
+        allure generate .
+        cd allure-report/widgets
+        passedTests=$(jq '.statistic.passed' summary.json)
+        failedTests=$(jq '.statistic.failed' summary.json)
+        brokenTests=$(jq '.statistic.broken' summary.json)
+        skippedTests=$(jq '.statistic.skipped' summary.json)
+        totalTests=$(jq '.statistic.total' summary.json)
+        if [ "$failedTests" -gt 0 ] || [ "$brokenTests" -gt 0 ]; then
+          echo "status=failed" >> "$GITHUB_OUTPUT";
+          echo "summary_message=❌ $passedTests passed, $failedTests failed, $brokenTests broken, $skippedTests skipped, $totalTests total" >> "$GITHUB_OUTPUT";
+        else
+          echo "status=success" >> "$GITHUB_OUTPUT";
+          echo "summary_message=✅ $passedTests passed, $failedTests failed, $brokenTests broken, $skippedTests skipped, $totalTests total" >> "$GITHUB_OUTPUT";
+        fi
+      shell: bash
+      env:
+        INPUTS_ALLURE_RESULTS_PATH: ${{ inputs.allure-results-path }}
+    - name: Generate single file Allure report
+      run: allure generate ${INPUTS_ALLURE_RESULTS_PATH} --single-file --clean
+      shell: bash
+      env:
+        INPUTS_ALLURE_RESULTS_PATH: ${{ inputs.allure-results-path }}
+    - name: Upload Allure single file report
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: allure-report-${{ inputs.platform }}
+        path: allure-report/index.html

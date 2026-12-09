@@ -1,0 +1,84 @@
+name: "Cache Download"
+description: "Download and uncompress cache files to S3"
+inputs:
+  endpoint:
+    description: the S3 endpoint URL, e.g., 's3.amazonaws.com'
+    type: string
+    required: false
+  key:
+    type: string
+    required: true
+  accessKey:
+    type: string
+    required: true
+  secretKey:
+    type: string
+    required: true
+  sessionToken:
+    type: string
+    required: false
+  bucket:
+    type: string
+    required: true
+  region:
+    type: string
+    required: true
+  destination:
+    description: "The destination path to extract the cache files to"
+    type: string
+    required: false
+    default: ${{ github.workspace }}
+  timeout-minutes:
+    description: "Minutes the S3 copy may take before it fails (GNU timeout); no limit when empty"
+    type: string
+    required: false
+    default: ""
+outputs:
+  cache-hit:
+    description: "Indicates if the cache was successfully downloaded"
+    value: ${{ steps.download-cache.outcome == 'success' }}
+runs:
+  using: "composite"
+  steps:
+    - name: Downloading files
+      id: download-cache
+      shell: bash
+      run: |
+        ENDPOINT_URL="${INPUTS_ENDPOINT:-s3.${INPUTS_REGION}.amazonaws.com}"
+        limit=()
+        if [ -n "${INPUTS_TIMEOUT_MINUTES}" ]; then
+          bin=$(command -v timeout || command -v gtimeout) || { echo "::error::timeout-minutes needs GNU timeout"; exit 1; }
+          limit=("$bin" "${INPUTS_TIMEOUT_MINUTES}m")
+        fi
+        "${limit[@]}" aws s3 cp s3://${INPUTS_BUCKET}/${INPUTS_KEY}/cache.tzst /tmp/cache.tzst --endpoint-url "https://${ENDPOINT_URL}" --region ${INPUTS_REGION} --no-progress
+      env:
+        AWS_ACCESS_KEY_ID: ${{ inputs.accessKey }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secretKey }}
+        AWS_SESSION_TOKEN: ${{ inputs.sessionToken }}
+        INPUTS_BUCKET: ${{ inputs.bucket }}
+        INPUTS_KEY: ${{ inputs.key }}
+        INPUTS_REGION: ${{ inputs.region }}
+        INPUTS_ENDPOINT: ${{ inputs.endpoint }}
+        INPUTS_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+
+    - name: Un-Compress files (Linux)
+      if: runner.os == 'Linux' && steps.download-cache.outcome == 'success'
+      shell: bash
+      run: |
+        tar -xf /tmp/cache.tzst -C ${INPUTS_DESTINATION} --use-compress-program unzstd
+      env:
+        INPUTS_DESTINATION: ${{ inputs.destination }}
+
+    - name: Un-Compress files (macOS)
+      if: runner.os == 'macOS' && steps.download-cache.outcome == 'success'
+      shell: bash
+      run: |
+        gtar -xf /tmp/cache.tzst -C ${INPUTS_DESTINATION} --use-compress-program unzstd
+      env:
+        INPUTS_DESTINATION: ${{ inputs.destination }}
+
+    - name: Cleanup
+      shell: bash
+      if: steps.download-cache.outcome == 'success'
+      run: |
+        rm -f /tmp/cache.tzst
